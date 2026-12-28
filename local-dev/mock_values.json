@@ -1,0 +1,66 @@
+{
+  "_readme": {
+    "purpose": "本地开发统一 mock 的最小输入；只需改这里，其余响应模板见 dbm-mock-fixtures.json。",
+    "render": "把同目录 dbm-mock-fixtures.json 中所有 {{x.y}} 占位符按本文件替换（字符串内为标量替换；字段值整体为 \"{{x.y}}\" 时替换为对应 JSON 结构），得到最终路由表。渲染规则见 docs/plans/dbm-external-dependencies-and-mock-guide.md §4.2。",
+    "md5": "repo.packages[].md5 留空时由 mock 服务按 root_dir 下真实文件实时计算；MySQL Package 表的 path/md5 需与这里一致。",
+    "overrides": "需要临时改某个接口返回时，在 overrides 里加 \"METHOD /prefix/path\": {\"data\": ...}，渲染时覆盖模板中的 data。"
+  },
+  "identity": {
+    "app_id": "bk-dbm",
+    "app_token": "mock-token-1234567890",
+    "default_username": "admin",
+    "bk_biz_id": 100,
+    "job_blueking_biz_id": 100,
+    "bk_cloud_id": 0
+  },
+  "businesses": [
+    {"bk_biz_id": 2, "bk_biz_name": "demo", "db_app_abbr": "demo"},
+    {"bk_biz_id": 3, "bk_biz_name": "dbatest", "db_app_abbr": "dbatest"},
+    {"bk_biz_id": 4, "bk_biz_name": "devtest", "db_app_abbr": "devtest"},
+    {"bk_biz_id": 5, "bk_biz_name": "pmtest", "db_app_abbr": "pmtest"},
+    {"bk_biz_id": 100, "bk_biz_name": "DB托管业务", "db_app_abbr": "dbm"},
+    {"bk_biz_id": 1001, "bk_biz_name": "DB 资源池业务", "db_app_abbr": "dbmresource"}
+  ],
+  "topology": {
+    "idle_set_id": 10,
+    "idle_module_id": 1,
+    "fault_module_id": 2,
+    "recycle_module_id": 3,
+    "mysql_set_id": 11,
+    "mysql_module_id": 100,
+    "idc_city_id": 1,
+    "idc_city_name": "上海",
+    "idc_name": "上海DC",
+    "bk_idc_area": "华东",
+    "rack": "2F-S16"
+  },
+  "hosts": [
+    {"bk_host_id": 1001, "ip": "127.0.0.1"},
+    {"bk_host_id": 1002, "ip": "127.0.0.2"},
+    {"bk_host_id": 1003, "ip": "127.0.0.3"}
+  ],
+  "repo": {
+    "mock_host": "http://mock:9000",
+    "root_dir": "/data/bkrepo",
+    "project": "blueking",
+    "bucket": "bkdbm",
+    "packages": [
+      {"path": "mysql/actuator/DBM/1.0.5.0.0.0/dbactuator.tgz", "md5": ""}
+    ]
+  },
+  "ansible": {
+    "ssh_user": "root",
+    "ssh_port": 22,
+    "ssh_private_key": "/root/.ssh/id_rsa",
+    "log_dir": "/tmp/mock_job_logs"
+  },
+  "job": {
+    "job_instance_id": 10000,
+    "step_instance_id": 10001
+  },
+  "shield": {
+    "id": 1,
+    "description": "mock"
+  },
+  "overrides": {}
+}

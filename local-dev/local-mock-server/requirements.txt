@@ -1,0 +1,4 @@
+fastapi>=0.110
+uvicorn[standard]>=0.27
+ansible-core>=2.15
+requests>=2.31

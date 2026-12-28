@@ -1,0 +1,912 @@
+{
+  "_readme": {
+    "purpose": "DBM 本地开发统一 mock 服务的 JSON 响应夹具；配合 docs/plans/dbm-external-dependencies-and-mock-guide.md 使用，与 local-dev/docker-compose.yaml、local-dev/mock_values.json 同目录。",
+    "key_format": "METHOD /<prefix>/<path>；{...} 表示路径参数通配，mock 端先把请求 path 的连续斜杠归一化为单个 /，再按 METHOD+path（带占位符的用正则）匹配。",
+    "lookup": "命中 routes 返回其中的完整 JSON 响应体；未命中且路径以 /allow/、/esb/、/iam/ 等开头时，返回 {\"result\":true,\"code\":0,\"message\":\"success\",\"data\":{}} 并记录未命中路径。",
+    "dynamic_endpoints": [
+      "所有异步接口在 mock 中同步化：先执行/落盘到终态，再返回发起响应；后续 status/log/result 查询只读已落盘结果，避免竞态。",
+      "bk-repo 不提供 JSON 文件内容：它是 $MOCK_REPO_ROOT/{project}/{bucket}/{key} 的本地目录 HTTP 文件服务，GET /bkrepo/generic/... 直接流式返回真实文件字节；MD5 在列目录时按文件实时计算。",
+      "POST /job/fast_transfer_file/、fast_execute_script/、push_config_file/：阻塞等待 ansible-playbook 退出并把每台目标机 stdout/退出码按 job_instance_id 落盘后，才返回 {job_instance_id, step_instance_id}。",
+      "GET /job/get_job_instance_ip_log/ 返回该 job 的真实 stdout（含 dbactuator 输出的 <ctx>...</ctx> 段），不能用静态占位。",
+      "POST /cc/* 的转移/创建类接口若需状态一致，在 mock 内存中同步更新主机-模块关系。"
+    ],
+    "db_seed": "MySQL 需预置 BKCity(id=1) 与 Package(path/md5 指向 $MOCK_REPO_ROOT 下真实文件)；HOSTS 的 bk_host_innerip 应为本地目标机可达 IP，bk_host_id 与 CMDB/资源池记录一致。",
+    "fallback_note": "DataAPI 默认返回响应 JSON 中的 data 字段（backend/components/base.py:192-205），所以每条响应的 data 结构必须与 routes 中一致。",
+    "structure": "这是响应模板（占位符由同目录 mock_values.json 渲染）；顶层仅 _readme + components，加载时遍历所有 components[*].routes。",
+    "render_rules": [
+      "字符串中的 {{x.y}} 做标量替换（如 bk_biz_id、job_instance_id、ip）；",
+      "字段值整体为 \"{{x.y}}\" 时替换为对应 JSON 结构（hosts.info / hosts.relations / hosts.topo_info / hosts.relation_read / topo.tree / topo.internal_module）；",
+      "mock_values.json 的 overrides 按 \"METHOD /prefix/path\": {\"data\": ...} 覆盖渲染后的 data；",
+      "未命中路由返回 {\"result\":true,\"code\":0,\"message\":\"success\",\"data\":{}} 并打印路径。"
+    ]
+  },
+  "components": {
+    "bk-cc": {
+      "env": "CC_APIGW_DOMAIN",
+      "wire_prefix": "/cc/",
+      "mode": "stateful_fixture",
+      "note": "真 mock，主机/业务/拓扑返回真实数据；转移类写操作在 mock 内存同步更新关系",
+      "routes": {
+        "POST /cc/biz/search/bk_supplier_account": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": "{{businesses}}"
+        },
+        "POST /cc/hosts/list_hosts_without_app": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "count": "{{hosts.count}}",
+            "info": "{{hosts.info}}"
+          }
+        },
+        "POST /cc/hosts/app/{bk_biz_id}/list_hosts": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "count": "{{hosts.count}}",
+            "info": "{{hosts.info}}"
+          }
+        },
+        "POST /cc/hosts/app/{bk_biz_id}/list_hosts_topo": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "count": "{{hosts.count}}",
+            "info": "{{hosts.topo_info}}"
+          }
+        },
+        "POST /cc/findmany/cloudarea": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "count": 1,
+            "info": [
+              {
+                "bk_cloud_id": "{{identity.bk_cloud_id}}",
+                "bk_cloud_name": "直连区域"
+              }
+            ]
+          }
+        },
+        "POST /cc/findmany/hosts/total_mainline_topo/biz/{bk_biz_id}": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "count": "{{hosts.count}}",
+            "info": "{{hosts.topo_info}}"
+          }
+        },
+        "POST /cc/find/topoinst/biz/{bk_biz_id}": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": "{{topo.tree}}"
+        },
+        "POST /cc/set/search/bk_supplier_account/{bk_biz_id}": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "count": 2,
+            "info": [
+              {
+                "bk_set_id": "{{topology.idle_set_id}}",
+                "bk_set_name": "空闲机池"
+              },
+              {
+                "bk_set_id": "{{topology.mysql_set_id}}",
+                "bk_set_name": "MySQL集群"
+              }
+            ]
+          }
+        },
+        "POST /cc/module/search/bk_supplier_account/{bk_biz_id}/{bk_set_id}": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "count": 4,
+            "info": [
+              {
+                "bk_module_id": "{{topology.idle_module_id}}",
+                "bk_set_id": "{{topology.idle_set_id}}",
+                "bk_module_name": "空闲机",
+                "default": 1
+              },
+              {
+                "bk_module_id": "{{topology.fault_module_id}}",
+                "bk_set_id": "{{topology.idle_set_id}}",
+                "bk_module_name": "故障机",
+                "default": 2
+              },
+              {
+                "bk_module_id": "{{topology.recycle_module_id}}",
+                "bk_set_id": "{{topology.idle_set_id}}",
+                "bk_module_name": "待回收",
+                "default": 3
+              },
+              {
+                "bk_module_id": "{{topology.mysql_module_id}}",
+                "bk_set_id": "{{topology.mysql_set_id}}",
+                "bk_module_name": "MySQL",
+                "default": 0
+              }
+            ]
+          }
+        },
+        "GET /cc/topo/internal/bk_supplier_account/{bk_biz_id}": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": "{{topo.internal_module}}"
+        },
+        "POST /cc/hosts/modules/read": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": "{{hosts.relations}}"
+        },
+        "POST /cc/host/topo/relation/read": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": "{{hosts.relation_read}}"
+        },
+        "POST /cc/find/objectattr": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": []
+        },
+        "POST /cc/findmany/proc/service_instance": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "count": 0,
+            "info": []
+          }
+        },
+        "POST /cc/findmany/proc/service_instance/details": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "count": 0,
+            "info": []
+          }
+        },
+        "POST /cc/findmany/proc/service_instance/with_host": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "count": 0,
+            "info": []
+          }
+        },
+        "POST /cc/create/proc/service_instance": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "id": [
+              1
+            ]
+          }
+        }
+      }
+    },
+    "bk-job": {
+      "env": "JOB_APIGW_DOMAIN",
+      "wire_prefix": "/job/",
+      "mode": "ansible_sync",
+      "note": "真 mock；fast_* 阻塞等待 ansible-playbook 完成并落盘 status+stdout 后才返回 job_instance_id",
+      "sync": true,
+      "routes": {
+        "POST /job/fast_execute_script/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "job_instance_name": "dbm_fast_execute_script",
+            "job_instance_id": "{{job.job_instance_id}}",
+            "step_instance_id": "{{job.step_instance_id}}"
+          }
+        },
+        "POST /job/fast_transfer_file/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "job_instance_name": "API Quick Distribution",
+            "job_instance_id": "{{job.job_instance_id}}",
+            "step_instance_id": "{{job.step_instance_id}}"
+          }
+        },
+        "POST /job/push_config_file/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "job_instance_name": "API Push Config",
+            "job_instance_id": "{{job.job_instance_id}}",
+            "step_instance_id": "{{job.step_instance_id}}"
+          }
+        },
+        "GET /job/get_job_instance_status/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "finished": true,
+            "job_instance": {
+              "job_instance_id": "{{job.job_instance_id}}",
+              "bk_biz_id": "{{identity.bk_biz_id}}",
+              "name": "mock job",
+              "status": 3
+            },
+            "step_instance_list": [
+              {
+                "status": 3,
+                "name": "mock step",
+                "step_instance_id": "{{job.step_instance_id}}"
+              }
+            ]
+          }
+        },
+        "GET /job/get_job_instance_ip_log/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "log_content": "<ctx>{}</ctx>"
+          }
+        },
+        "POST /job/batch_get_job_instance_ip_log/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "log_content": "<ctx>{}</ctx>"
+          }
+        },
+        "POST /job/create_credential/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "id": 1
+          }
+        },
+        "POST /job/create_file_source/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "id": 1
+          }
+        },
+        "POST /job/create_account/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "id": 1
+          }
+        },
+        "POST /job/get_account_list/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "data": []
+          }
+        },
+        "POST /job/operate_step_instance/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {}
+        },
+        "POST /allow/api/job/{job_id}/details/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "status": "SUCCESS"
+          }
+        }
+      },
+      "dynamic_handlers": {
+        "ansible": "见 docs/plans/dbm-external-dependencies-and-mock-guide.md §2.3 的 playbook（copy 分发介质 + shell 执行脚本 + 落盘 stdout）",
+        "dynamic_routes": [
+          "POST /job/fast_transfer_file/",
+          "POST /job/fast_execute_script/",
+          "GET /job/get_job_instance_status/",
+          "GET /job/get_job_instance_ip_log/",
+          "POST /job/batch_get_job_instance_ip_log/"
+        ],
+        "sync": true,
+        "contract": "发起接口阻塞等 ansible-playbook 退出，先写 status(3/4)+stdout，再返回 job_instance_id；status/log 只读取已落盘结果",
+        "ansible_playbook_vars": "ssh_user={{ansible.ssh_user}}, ssh_port={{ansible.ssh_port}}, ssh_private_key={{ansible.ssh_private_key}}, log_dir={{ansible.log_dir}}"
+      }
+    },
+    "bk-repo": {
+      "env": "BKREPO_ENDPOINT_URL",
+      "wire_prefix": "/bkrepo/",
+      "mode": "local_file_server",
+      "note": "纯同步 HTTP，无任务ID/无状态轮询；静态文件服务 + 元数据接口实时计算 MD5，见 dynamic_handlers",
+      "async": false,
+      "routes": {},
+      "dynamic_handlers": {
+        "root_dir_env": "MOCK_REPO_ROOT (默认 {{repo.root_dir}})",
+        "layout": "{{repo.project}}/{{repo.bucket}}/{pkg.path}",
+        "routes": {
+          "GET /bkrepo/generic/{project}/{bucket}/{key}": "流式返回本地文件字节（不进入 JSON）",
+          "POST /bkrepo/generic/temporary/token/create": {
+            "result": true,
+            "code": 0,
+            "message": "success",
+            "data": [
+              {
+                "token": "mock-token-1234567890",
+                "fullPath": "/",
+                "expireSeconds": 86400,
+                "permits": 1
+              }
+            ]
+          },
+          "GET /bkrepo/generic/temporary/download/{project}/{bucket}/{key}": "同 GET /bkrepo/generic/...",
+          "PUT /bkrepo/generic/temporary/upload/{project}/{bucket}/{key}": "写本地目录，忽略 token",
+          "GET /bkrepo/repository/api/node/page/{project}/{bucket}/{key_prefix}": "遍历本地目录，records[].md5 实时计算并缓存",
+          "GET /bkrepo/generic/batch/{project}/{bucket}": "打包返回请求文件",
+          "POST /bkrepo/repository/api/node/move": {
+            "result": true,
+            "code": 0,
+            "message": "success",
+            "data": true
+          }
+        }
+      }
+    },
+    "bkmonitor": {
+      "env": "BKMONITORV3_APIGW_DOMAIN",
+      "wire_prefix": "/allow/",
+      "mode": "shape_aware_allow_all",
+      "note": "监控告警/屏蔽/查询，按结构覆写 data",
+      "routes": {
+        "POST /allow/app/shield/add/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "id": "{{shield.id}}"
+          }
+        },
+        "GET /allow/app/shield/detail/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "id": "{{shield.id}}",
+            "description": "{{shield.description}}",
+            "begin_time": "2026-01-01 00:00:00",
+            "end_time": "2026-12-31 23:59:59",
+            "cycle_config": {},
+            "shield_notice": false,
+            "notice_config": {},
+            "category": "scope"
+          }
+        },
+        "POST /allow/app/shield/search/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "shield_list": []
+          }
+        },
+        "POST /allow/app/data_query/time_series_unify_query/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "series": []
+          }
+        },
+        "POST /allow/app/alert/search/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "overview": {
+              "count": 0
+            },
+            "alerts": []
+          }
+        },
+        "GET /allow/app/custom_metric/list/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "list": []
+          }
+        },
+        "GET /allow/app/custom_event/query/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "list": []
+          }
+        },
+        "GET /allow/app/custom_metric/detail/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "access_token": "mock",
+            "bk_data_id": 1
+          }
+        },
+        "GET /allow/app/custom_event/get/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "access_token": "mock",
+            "bk_data_id": 1
+          }
+        },
+        "POST /allow/app/custom_metric/create/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "time_series_group_id": 1
+          }
+        },
+        "POST /allow/app/custom_event/create/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "bk_event_group_id": 1
+          }
+        },
+        "GET /allow/app/custom_event/proxy_host_info/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": []
+        },
+        "POST /allow/app/collect_config/query/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "config_list": [],
+            "total": 0
+          }
+        },
+        "POST /allow/app/alarm_strategy/search/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "strategy_config_list": [],
+            "scenario_list": []
+          }
+        },
+        "POST /allow/app/action_config/save/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "id": 1
+          }
+        },
+        "POST /allow/app/alarm_strategy/save/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "id": 1
+          }
+        },
+        "POST /allow/app/collect_config/save/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "id": 1
+          }
+        },
+        "POST /allow/app/duty_rule/save/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "id": 1
+          }
+        },
+        "POST /allow/app/user_group/save/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "id": 1
+          }
+        },
+        "POST /allow/app/duty_rule/search/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": []
+        },
+        "POST /allow/app/event/search/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": []
+        },
+        "POST /allow/app/user_group/search/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": []
+        },
+        "GET /allow/app/subscribe/list/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": []
+        },
+        "POST /allow/app/render_image/start_render_image_task/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "task_id": 1
+          }
+        },
+        "GET /allow/app/render_image/get_render_image_task_result/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "status": "SUCCESS",
+            "image": ""
+          }
+        }
+      }
+    },
+    "bklog": {
+      "env": "BKLOG_APIGW_DOMAIN",
+      "wire_prefix": "/allow/",
+      "mode": "shape_aware_allow_all",
+      "note": "采集器列表返回 {\"list\":[]}，日志搜索返回 {\"hits\":{\"hits\":[]}}",
+      "routes": {
+        "GET /allow/databus_collectors/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "list": []
+          }
+        },
+        "GET /allow/databus_collectors/pre_check/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "allowed": true
+          }
+        },
+        "POST /allow/esquery_search/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "hits": {
+              "hits": []
+            }
+          }
+        }
+      }
+    },
+    "cmsi": {
+      "env": "CMSI_APIGW_DOMAIN",
+      "wire_prefix": "/allow/",
+      "mode": "shape_aware_allow_all",
+      "note": "通知类型接口返回 []",
+      "routes": {
+        "GET /allow/channels/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": []
+        },
+        "GET /allow/get_msg_type/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": []
+        }
+      }
+    },
+    "sops": {
+      "env": "SOPS_APIGW_DOMAIN",
+      "wire_prefix": "/allow/",
+      "mode": "sync_allow_all",
+      "note": "异步接口同步化：get_task_status 直接 FINISHED",
+      "sync": true,
+      "routes": {
+        "POST /allow/create_task/{template_id}/{bk_biz_id}/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "task_id": 1
+          }
+        },
+        "GET /allow/get_task_status/{task_id}/{bk_biz_id}/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "state": "FINISHED"
+          }
+        },
+        "POST /allow/start_task/{task_id}/{bk_biz_id}/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {}
+        }
+      }
+    },
+    "bknodeman": {
+      "env": "BKNODEMAN_APIGW_DOMAIN / BKNODEMGR_APIGW_DOMAIN",
+      "wire_prefix": "/allow/",
+      "mode": "sync_allow_all",
+      "note": "operate_plugin 同步完成，状态查询直接 SUCCESS",
+      "sync": true,
+      "routes": {
+        "POST /allow/api/plugin/operate/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "job_id": 1
+          }
+        },
+        "POST /allow/api/v3/plugin/workflow/list": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "items": [
+              {
+                "status": "SUCCESS"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "gcs": {
+      "env": "GCS_APIGW_DOMAIN / GCS_DIRECT_APIGW_DOMAIN",
+      "wire_prefix": "/allow/",
+      "mode": "sync_allow_all",
+      "note": "cloud_privileges_asyn_bydbname 同步完成，状态查询 code=0",
+      "sync": true,
+      "routes": {
+        "POST /allow/mysql_privileges/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "job_id": 1
+          }
+        },
+        "GET /allow/check_service_status/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "code": 0,
+            "msg": "success"
+          }
+        }
+      }
+    },
+    "hcm": {
+      "env": "HCM_APIGW_DOMAIN",
+      "wire_prefix": "/allow/",
+      "mode": "sync_allow_all",
+      "note": "仅启用资源补货时加载",
+      "sync": true,
+      "routes": {
+        "GET /allow/api/v1/task/get_apply_status/{order_id}": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "info": [
+              {
+                "stage": "DONE",
+                "suborder_id": 1
+              }
+            ]
+          }
+        },
+        "POST /allow/api/v1/task/get_apply_device": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "info": [
+              {
+                "ip": "{{hosts.0.ip}}"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "itsm": {
+      "env": "ITSM_APIGW_DOMAIN / ITSM_V4_APIGW_DOMAIN",
+      "wire_prefix": "/allow/",
+      "mode": "sync_allow_all",
+      "note": "ITSM_FLOW_SKIP=true 时不触发",
+      "sync": true,
+      "routes": {
+        "POST /allow/create_ticket/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "sn": "MOCK-SN-001"
+          }
+        },
+        "GET /allow/get_ticket_info/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "current_steps": []
+          }
+        },
+        "GET /allow/get_ticket_logs/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "logs": []
+          }
+        },
+        "POST /allow/ticket_approval_result/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": [
+            {
+              "current_status": "FINISHED",
+              "approve_result": true,
+              "ticket_url": "{{repo.mock_host}}/allow/itsm",
+              "update_at": "2026-01-01 00:00:00"
+            }
+          ]
+        },
+        "GET /allow/get_ticket_status/": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "status": "FINISHED"
+          }
+        }
+      }
+    },
+    "clb_nameservice": {
+      "env": "NAMESERVICE_APIGW_DOMAIN",
+      "wire_prefix": "/allow/",
+      "mode": "sync_allow_all",
+      "note": "仅 apply_clb=true 时加载",
+      "sync": true,
+      "routes": {
+        "POST /allow/api/nameservice/clb/get_target_private_ips": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "code": 0,
+            "data": []
+          }
+        },
+        "POST /allow/api/nameservice/clb/change_target_weight": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "code": 0,
+            "data": {}
+          }
+        },
+        "POST /allow/api/nameservice/clb/register_part_target": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "code": 0,
+            "data": {}
+          }
+        },
+        "POST /allow/api/nameservice/clb/deregister_part_target": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "code": 0,
+            "data": {}
+          }
+        },
+        "POST /allow/api/nameservice/clb/describe_target_health": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "code": 0,
+            "data": []
+          }
+        },
+        "POST /allow/api/nameservice/clb/check_clb_register_target_by_ip": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "code": 0,
+            "data": []
+          }
+        },
+        "POST /allow/api/nameservice/polaris/describe_targets": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "code": 0,
+            "data": []
+          }
+        },
+        "POST /allow/api/nameservice/polaris/bind_part_targets": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "code": 0,
+            "data": {}
+          }
+        },
+        "POST /allow/api/nameservice/polaris/unbind_part_targets": {
+          "result": true,
+          "code": 0,
+          "message": "success",
+          "data": {
+            "code": 0,
+            "data": {}
+          }
+        }
+      }
+    }
+  }
+}
